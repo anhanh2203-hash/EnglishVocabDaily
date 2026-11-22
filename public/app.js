@@ -7,13 +7,13 @@ let me=null,classes=[],assignments=[],dashboard=null,currentAttempt=null,current
 const draftKey=id=>`evd-draft-${me?.id||'anon'}-${id}`;
 const saveLocal=()=>{if(!currentAttempt)return;try{localStorage.setItem(draftKey(currentAttempt.id),JSON.stringify({answers:currentAttempt.answers,at:Date.now()}))}catch{}};
 const clearLocal=id=>{try{localStorage.removeItem(draftKey(id))}catch{}};
-function updateOnline(){document.querySelector('#connectionNotice').classList.toggle('hidden',navigator.onLine)}
+function updateOnline(){const banner=$('#connectionNotice');if(banner)banner.classList.toggle('hidden',navigator.onLine)}
 window.addEventListener('online',()=>{updateOnline();if(currentAttempt)saveDraft().catch(showError)});window.addEventListener('offline',updateOnline);updateOnline();
 const views=['landing','studentView','quizView','resultView','teacherView'];
 function show(id){views.forEach(v=>$('#'+v).classList.toggle('hidden',v!==id));window.scrollTo({top:0,behavior:'auto'})}
 function notify(msg,ok=false){const el=$('#notice');el.textContent=msg;el.classList.remove('hidden');el.classList.toggle('ok',ok);window.scrollTo({top:0,behavior:'smooth'});clearTimeout(notify.timeout);notify.timeout=setTimeout(()=>el.classList.add('hidden'),6500)}
 async function api(url,method='GET',data){const r=await fetch(url,{method,headers:{...(data?{'Content-Type':'application/json'}:{})},credentials:'same-origin',body:data?JSON.stringify(data):undefined});let result;try{result=await r.json()}catch{throw Error('Phản hồi máy chủ không hợp lệ.')};if(!r.ok)throw Error(result.error||'Có lỗi xảy ra.');return result}
-function showError(e){notify(e.message||String(e))}
+function showError(e){console.error('[English Daily]',e);notify(e?.message||'Có lỗi xảy ra. Vui lòng tải lại trang rồi thử lại.')}
 function formValue(form,key){return new FormData(form).get(key)}
 async function init(){try{const response=await api('/api/me');me=response.user;$('#logoutBtn').classList.toggle('hidden',!me);$('#userLabel').textContent=me?.displayName||'';if(me?.role==='teacher')await loadTeacher();else if(me?.role==='student')await loadStudent();else show('landing')}catch(e){showError(e);show('landing')}}
 $('#loginForm').addEventListener('submit',async e=>{e.preventDefault();try{await api('/api/login','POST',{username:formValue(e.target,'username'),password:formValue(e.target,'password')});e.target.reset();await init()}catch(err){showError(err)}});
@@ -83,7 +83,7 @@ $('#questionBankForm').addEventListener('submit',async e=>{
  try{
   const questions=raw.split(/\r?\n/).filter(x=>x.trim()).map((line,i)=>{
    const parts=line.split('\t').map(s=>s.trim());
-   if(![8,10].includes(parts.length))throw Error(`Dòng ${i+1} phải có 8 cột (thường) hoặc 10 cột (nghe).`);
+   if(![8,10].includes(parts.length))throw Error(`Dòng ${i+1} phải có đúng 8 cột (trắc nghiệm) hoặc 10 cột (nghe/viết nghĩa/điền từ), ngăn bằng TAB.`);
    const [word,prompt,a,b,c,d,correct,explanation]=parts,answer='ABCD'.indexOf(correct.toUpperCase());
    if(answer<0)throw Error(`Dòng ${i+1}: đáp án phải là A, B, C hoặc D.`);
    return {word,prompt,options:[a,b,c,d],answer,explanation,type:parts[8]||'context',audioText:parts[9]||''};
