@@ -27,9 +27,9 @@ async function loadStudent(){show('studentView');$('#studentName').textContent=m
  if(a.completed_attempts){const resultBtn=document.createElement('button');resultBtn.className='button outline full';resultBtn.textContent='Xem kết quả gần đây';resultBtn.addEventListener('click',async()=>{try{const r=await api('/api/student/results/'+a.id);displayResult(r.result)}catch(e){showError(e)}});c.append(resultBtn)}root.append(c)}
 }
 async function startQuiz(id){try{const data=await api(`/api/student/assignments/${id}/start`,'POST',{});const response=await api(`/api/student/attempts/${data.attemptId}`);if(response.result){displayResult(response.result);return}currentAttempt=response.attempt;try{const local=JSON.parse(localStorage.getItem(draftKey(currentAttempt.id))||'null');if(local?.answers&&typeof local.answers==='object'){currentAttempt.answers={...currentAttempt.answers,...local.answers}}}catch{};serverOffset=currentAttempt.serverNow-Date.now();currentQuestion=0;alreadySubmitting=false;show('quizView');$('#quizTitle').textContent=currentAttempt.title;renderQuiz();clearInterval(interval);interval=setInterval(tick,350);tick()}catch(e){showError(e);await loadStudent()}}
-function renderQuiz(){if(!currentAttempt)return;if('speechSynthesis' in window)speechSynthesis.cancel();const q=currentAttempt.questions[currentQuestion],answers=currentAttempt.answers;$('#questionCount').textContent=`CÂU ${currentQuestion+1} / ${currentAttempt.questions.length} · ${q.type==='listen-word'?'NGHE TỪ':q.type==='listen-sentence'?'NGHE CÂU':q.type==='context'?'TỪ TRONG NGỮ CẢNH':q.type==='vi-en'?'VIỆT → ANH':q.type==='write-meaning'?'VIẾT NGHĨA TIẾNG VIỆT':q.type==='fill-word'?'ĐIỀN TỪ VÀO CÂU':'ANH → VIỆT'}`;$('#questionPrompt').textContent=q.prompt;const listening=['listen-word','listen-sentence'].includes(q.type);$('#listeningControls').classList.toggle('hidden',!listening);$('#listenStatus').textContent=listening?'Nhấn nút nghe để phát âm bằng thiết bị của em.':' ';const options=$('#options');options.replaceChildren();if(q.type==='write-meaning'||q.type==='fill-word'){
- const wrap=document.createElement('label');wrap.className='written-answer';wrap.textContent=q.type==='fill-word'?'Điền từ hoặc cụm từ tiếng Anh vào chỗ trống: ':'Viết nghĩa tiếng Việt (có thể dùng nghĩa tương đương): ';
- const input=document.createElement('textarea');input.rows=3;input.maxLength=200;input.placeholder=q.type==='fill-word'?'Nhập từ tiếng Anh...':'Ví dụ: nhất quyết';input.value=typeof answers[String(q.id)]==='string'?answers[String(q.id)]:'';
+function renderQuiz(){if(!currentAttempt)return;if('speechSynthesis' in window)speechSynthesis.cancel();const q=currentAttempt.questions[currentQuestion],answers=currentAttempt.answers;$('#questionCount').textContent=`CÂU ${currentQuestion+1} / ${currentAttempt.questions.length} · ${q.type==='listen-word'?'NGHE TỪ':q.type==='listen-sentence'?'NGHE CÂU':q.type==='listen-dictation'?'NGHE CHÉP CHÍNH TẢ':q.type==='listen-gap'?'NGHE ĐIỀN TỪ':q.type==='context'?'TỪ TRONG NGỮ CẢNH':q.type==='vi-en'?'VIỆT → ANH':q.type==='write-meaning'?'VIẾT NGHĨA TIẾNG VIỆT':q.type==='fill-word'?'ĐIỀN TỪ VÀO CÂU':'ANH → VIỆT'}`;$('#questionPrompt').textContent=q.prompt;const listening=['listen-word','listen-sentence','listen-dictation','listen-gap'].includes(q.type);$('#listeningControls').classList.toggle('hidden',!listening);$('#listenStatus').textContent=listening?'Nhấn nút nghe để phát âm bằng thiết bị của em.':' ';const options=$('#options');options.replaceChildren();if(['write-meaning','fill-word','listen-dictation','listen-gap'].includes(q.type)){
+ const wrap=document.createElement('label');wrap.className='written-answer';wrap.textContent=q.type==='listen-dictation'?'Nghe và chép lại nguyên câu tiếng Anh: ':q.type==='listen-gap'?'Nghe và điền từ/cụm từ còn thiếu: ':q.type==='fill-word'?'Điền từ hoặc cụm từ tiếng Anh vào chỗ trống: ':'Viết nghĩa tiếng Việt (có thể dùng nghĩa tương đương): ';
+ const input=document.createElement('textarea');input.rows=3;input.maxLength=500;input.placeholder=q.type==='listen-dictation'?'Gõ lại nguyên câu vừa nghe...':q.type==='listen-gap'?'Gõ từ nghe được...':q.type==='fill-word'?'Nhập từ tiếng Anh...':'Ví dụ: nhất quyết';input.value=typeof answers[String(q.id)]==='string'?answers[String(q.id)]:'';
  input.addEventListener('input',()=>{const v=input.value.trim();if(v)currentAttempt.answers[String(q.id)]=v;else delete currentAttempt.answers[String(q.id)];queueSave();$('#quizProgress').textContent=`${Object.keys(currentAttempt.answers).length} / ${currentAttempt.questions.length} câu đã trả lời`;$('#quizBar').style.width=(Object.keys(currentAttempt.answers).length/currentAttempt.questions.length*100)+'%';const dot=$('#questionDots').children[currentQuestion];if(dot)dot.classList.toggle('done',Boolean(v));});
  wrap.append(input);options.append(wrap);
  }else q.options.forEach((op,i)=>{const b=document.createElement('button');b.className='option'+(answers[String(q.id)]===i?' selected':'');b.innerHTML=`<span class="letter">${'ABCD'[i]}</span><span>${esc(op)}</span>`;b.addEventListener('click',()=>{currentAttempt.answers[String(q.id)]=i;renderQuiz();queueSave()});options.append(b)});
@@ -39,22 +39,53 @@ async function saveDraft(){if(!currentAttempt)return;const id=currentAttempt.id,
 function tick(){if(!currentAttempt)return;const seconds=Math.max(0,Math.ceil((currentAttempt.expiresAt-(Date.now()+serverOffset))/1000));$('#timer').textContent=`${String(Math.floor(seconds/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`;$('#timer').classList.toggle('urgent',seconds<=60);if(seconds===0)submitQuiz(true)}
 function stopQuiz(){clearInterval(interval);clearTimeout(saveTimer);interval=null;currentAttempt=null;alreadySubmitting=false}
 async function submitQuiz(automatic=false){if(!currentAttempt||alreadySubmitting)return;const unanswered=currentAttempt.questions.length-Object.keys(currentAttempt.answers).length;if(!automatic&&!confirm(`Nộp bài ngay? ${unanswered?`Em còn ${unanswered} câu chưa trả lời.`:`Em đã trả lời đủ ${currentAttempt.questions.length} câu.`}`))return;alreadySubmitting=true;clearTimeout(saveTimer);try{const id=currentAttempt.id;await saveInFlight.catch(()=>{});const response=await api(`/api/student/attempts/${id}/submit`,'POST',{answers:currentAttempt.answers});clearLocal(id);stopQuiz();displayResult(response.result);if(automatic)notify('Hết giờ. Hệ thống đã chấm những đáp án đã lưu.',true)}catch(e){alreadySubmitting=false;showError(e)}}
-// Text-to-Speech runs on a student device; requires user gesture and an English voice.
-function speakListening(rate=1){
- const q=currentAttempt?.questions?.[currentQuestion];if(!q||!['listen-word','listen-sentence'].includes(q.type))return;
- if(!('speechSynthesis' in window)||!('SpeechSynthesisUtterance' in window)){$('#listenStatus').textContent='Trình duyệt này chưa hỗ trợ giọng đọc. Hãy mở bằng Chrome, Edge hoặc Safari bản mới.';return;}
- try{speechSynthesis.cancel();const utterance=new SpeechSynthesisUtterance(q.audioText);utterance.lang='en-GB';utterance.rate=rate;utterance.pitch=1;
- const voices=speechSynthesis.getVoices();const preferred=voices.find(v=>v.lang.toLowerCase()==='en-gb')||voices.find(v=>v.lang.toLowerCase().startsWith('en'));
- if(preferred)utterance.voice=preferred;
- utterance.onerror=()=>{$('#listenStatus').textContent='Không phát được âm thanh. Kiểm tra âm lượng, trình duyệt và giọng đọc tiếng Anh.';};
- utterance.onstart=()=>{$('#listenStatus').textContent=rate<1?'Đang đọc chậm...':'Đang phát âm...';};
- utterance.onend=()=>{$('#listenStatus').textContent='Có thể nhấn nghe lại.';};speechSynthesis.speak(utterance);
+// Local device speech: never sends student answers or question text to third-party TTS services from app code.
+// Browsers may use their own provider voices. Prefer device-provided natural voices when available.
+const voicePicker=$('#englishVoice');
+function englishVoices(){
+ if(!('speechSynthesis' in window))return [];
+ return speechSynthesis.getVoices().filter(v=>/^en(?:-|$)/i.test(v.lang||''));
+}
+function voiceScore(v){
+ const n=(v.name||'').toLowerCase();let score=0;
+ if(/natural|neural|enhanced|premium|online|siri|google uk english|microsoft.*(online|natural)/.test(n))score+=120;
+ if(/en-gb/i.test(v.lang||''))score+=45;
+ else if(/en-us/i.test(v.lang||''))score+=35;
+ if(/female|aria|jenny|sonia|libby|serena|samantha|daniel|ryan|george/.test(n))score+=8;
+ if(v.localService)score+=5;
+ if(/compact|espeak/.test(n))score-=50;
+ return score;
+}
+function refreshEnglishVoices(){
+ if(!voicePicker)return;
+ const prev=voicePicker.value;
+ const voices=englishVoices().sort((a,b)=>voiceScore(b)-voiceScore(a));
+ voicePicker.replaceChildren();
+ const auto=document.createElement('option');auto.value='';auto.textContent='Tự chọn giọng rõ nhất (ưu tiên Anh-Anh)';voicePicker.append(auto);
+ for(const v of voices){const item=document.createElement('option');item.value=v.voiceURI;item.textContent=`${v.name} (${v.lang})`;voicePicker.append(item)}
+ if([...voicePicker.options].some(o=>o.value===prev))voicePicker.value=prev;
+}
+if('speechSynthesis' in window){refreshEnglishVoices();speechSynthesis.addEventListener?.('voiceschanged',refreshEnglishVoices)}
+function speakListening(slow=false){
+ const q=currentAttempt?.questions?.[currentQuestion];if(!q||!['listen-word','listen-sentence','listen-dictation','listen-gap'].includes(q.type))return;
+ if(!('speechSynthesis' in window)||!('SpeechSynthesisUtterance' in window)){$('#listenStatus').textContent='Thiết bị chưa hỗ trợ phát giọng đọc. Hãy mở bằng Chrome, Edge hoặc Safari bản mới.';return;}
+ try{
+  speechSynthesis.cancel();
+  const voices=englishVoices();
+  const preferred=voices.find(v=>v.voiceURI===voicePicker?.value)||voices.sort((a,b)=>voiceScore(b)-voiceScore(a))[0];
+  const utterance=new SpeechSynthesisUtterance(q.audioText);
+  utterance.lang=preferred?.lang||'en-GB';utterance.rate=slow?0.76:0.93;utterance.pitch=1;
+  if(preferred)utterance.voice=preferred;
+  utterance.onerror=()=>{$('#listenStatus').textContent='Không phát được âm thanh. Kiểm tra âm lượng, mạng (nếu giọng trực tuyến) và trình duyệt.';};
+  utterance.onstart=()=>{$('#listenStatus').textContent=slow?'Đang đọc chậm, rõ từng từ...':`Đang đọc ${preferred?`bằng giọng ${preferred.name}`:'tiếng Anh'}...`;};
+  utterance.onend=()=>{$('#listenStatus').textContent='Có thể nhấn nghe lại hoặc đổi giọng.';};
+  speechSynthesis.speak(utterance);
  }catch(e){$('#listenStatus').textContent='Không thể phát âm trên thiết bị này.';}
 }
-$('#playAudio').addEventListener('click',()=>speakListening(0.95));
-$('#playSlow').addEventListener('click',()=>speakListening(0.7));
+$('#playAudio').addEventListener('click',()=>speakListening(false));
+$('#playSlow').addEventListener('click',()=>speakListening(true));
 $('#prevQuestion').addEventListener('click',()=>{if(currentQuestion>0){currentQuestion--;renderQuiz()}});$('#nextQuestion').addEventListener('click',()=>{currentQuestion=(currentQuestion+1)%currentAttempt.questions.length;renderQuiz()});$('#submitQuiz').addEventListener('click',()=>submitQuiz(false));$('#backQuiz').addEventListener('click',async()=>{if(currentAttempt){try{await saveDraft()}catch(e){showError(e)}}clearInterval(interval);clearTimeout(saveTimer);currentAttempt=null;await loadStudent()});
-function displayResult(result){show('resultView');$('#scoreText').textContent=score(result.score);$('#scoreDesc').textContent=`Em trả lời đúng ${result.correctCount}/${result.total} câu. ${result.score>=8?'Kết quả rất tốt!':'Hãy tiếp tục luyện tập mỗi ngày nhé.'}`;$('#resultMeta').innerHTML=`<span>✓ ${result.correctCount} câu đúng</span><span>◷ Nộp: ${esc(dt(result.submittedAt))}</span>`;$('#reviewNote').textContent=result.reviewAllowed?'Xem lời giải chi tiết bên dưới.':'Giáo viên chưa mở đáp án. Đáp án có thể được công bố sau hạn nộp.';$('#reviewList').replaceChildren();if(result.review){for(const [i,q] of result.review.entries()){const typed=['write-meaning','fill-word'].includes(q.type),correct=typed?q.isCorrect:q.selected===q.correctIndex;const c=document.createElement('div');c.className='card review-item';const student=typed?(q.selected===null?'Chưa trả lời':esc(q.selected)):(q.selected===null?'Chưa trả lời':esc(q.options[q.selected]));const answers=typed?(q.acceptedMeanings||[]).map(esc).join(' · '):esc(q.options[q.correctIndex]);c.innerHTML=`<strong>Câu ${i+1}: ${esc(q.prompt)}</strong>${q.audioText?`<p>🔊 Nội dung nghe: ${esc(q.audioText)}</p>`:''}<p class="${correct?'good':'bad'}">${correct?'✓ Chính xác':'✕ Chưa đúng'} · Em trả lời: ${student}</p><p>Đáp án được chấp nhận: <strong>${answers}</strong></p><p>${esc(q.explanation)}</p>`;$('#reviewList').append(c)}}}
+function displayResult(result){show('resultView');$('#scoreText').textContent=score(result.score);$('#scoreDesc').textContent=`Em trả lời đúng ${result.correctCount}/${result.total} câu. ${result.score>=8?'Kết quả rất tốt!':'Hãy tiếp tục luyện tập mỗi ngày nhé.'}`;$('#resultMeta').innerHTML=`<span>✓ ${result.correctCount} câu đúng</span><span>◷ Nộp: ${esc(dt(result.submittedAt))}</span>`;$('#reviewNote').textContent=result.reviewAllowed?'Xem lời giải chi tiết bên dưới.':'Giáo viên chưa mở đáp án. Đáp án có thể được công bố sau hạn nộp.';$('#reviewList').replaceChildren();if(result.review){for(const [i,q] of result.review.entries()){const typed=['write-meaning','fill-word','listen-dictation','listen-gap'].includes(q.type),correct=typed?q.isCorrect:q.selected===q.correctIndex;const c=document.createElement('div');c.className='card review-item';const student=typed?(q.selected===null?'Chưa trả lời':esc(q.selected)):(q.selected===null?'Chưa trả lời':esc(q.options[q.selected]));const answers=typed?(q.acceptedMeanings||[]).map(esc).join(' · '):esc(q.options[q.correctIndex]);c.innerHTML=`<strong>Câu ${i+1}: ${esc(q.prompt)}</strong>${q.audioText?`<p>🔊 Nội dung nghe: ${esc(q.audioText)}</p>`:''}<p class="${correct?'good':'bad'}">${correct?'✓ Chính xác':'✕ Chưa đúng'} · Em trả lời: ${student}</p><p>Đáp án được chấp nhận: <strong>${answers}</strong></p><p>${esc(q.explanation)}</p>`;$('#reviewList').append(c)}}}
 async function loadTeacher(){show('teacherView');const [a,c]=await Promise.all([api('/api/teacher/assignments'),api('/api/teacher/classes')]);assignments=a.assignments||[];classes=c.classes||[];fillTeacher();activateTab('overview');if(assignments.length)await loadDashboard(assignments[0].id);else await loadDashboard(null)}
 function fillTeacher(){const select=$('#assignmentSelect'),classSelect=$('#createAssignmentClass');select.replaceChildren();classSelect.replaceChildren();for(const a of assignments){const o=new Option(`${a.class_name} · ${a.title}`,a.id);select.add(o)}for(const c of classes)classSelect.add(new Option(`${c.name} (khối ${c.grade})`,c.id));const root=$('#classCards');root.replaceChildren();for(const c of classes){const box=document.createElement('div');box.className='class-card';box.innerHTML=`<strong>${esc(c.name)}</strong><small>Khối ${c.grade} · ${c.student_count} học sinh</small><div class="code">${esc(c.code)}</div><small>Mã để học sinh tham gia lớp</small>`;const b=document.createElement('button');b.className='button outline';b.textContent='Sao chép mã';b.addEventListener('click',()=>navigator.clipboard?.writeText(c.code).then(()=>notify('Đã sao chép mã lớp.',true)).catch(()=>notify(`Mã lớp: ${c.code}`)));box.append(b);root.append(box)}}
 function activateTab(tab){$$('.side-link').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));['Overview','Classes','Create','Bank'].forEach(name=>$('#tab'+name).classList.toggle('hidden',name.toLowerCase()!==tab))}
@@ -103,8 +134,8 @@ function renderBankRecent(rows){
  if(!rows.length){el.innerHTML='<p class="muted">Chưa có câu hỏi tự tạo.</p>';return}
  for(const q of rows){const c=document.createElement('details');c.className='bank-item';
   const summary=document.createElement('summary');summary.textContent=`${q.unit} · ${q.word}: ${q.prompt}`;c.append(summary);
-  if(q.type==='write-meaning'||q.type==='fill-word'){
-    const note=document.createElement('p');note.className='hint';let alt=[];try{alt=JSON.parse(q.audio_text||'[]')}catch{}note.textContent=`${q.type==='fill-word'?'Dạng điền từ':'Dạng viết nghĩa'} · Đáp án chấp nhận: ${alt.join(' / ')}. Muốn sửa: xóa câu chưa sử dụng rồi nhập lại phiên bản đã duyệt.`;c.append(note);
+  if(['write-meaning','fill-word','listen-dictation','listen-gap'].includes(q.type)){
+    const note=document.createElement('p');note.className='hint';let alt=[];try{const parsed=JSON.parse(q.audio_text||'[]');alt=Array.isArray(parsed)?parsed:(parsed.accepted||[])}catch{}note.textContent=`${q.type==='listen-dictation'?'Nghe chép chính tả':q.type==='listen-gap'?'Nghe điền từ':q.type==='fill-word'?'Dạng điền từ':'Dạng viết nghĩa'} · Đáp án chấp nhận: ${alt.join(' / ')}. Muốn sửa: xóa câu chưa sử dụng rồi nhập lại phiên bản đã duyệt.`;c.append(note);
     const del=document.createElement('button');del.className='button outline';del.type='button';del.textContent='Xóa câu này';del.addEventListener('click',async()=>{if(!confirm('Xóa câu hỏi này?'))return;try{await api('/api/teacher/questions/'+q.id,'DELETE');await loadBank()}catch(e){showError(e)}});c.append(del);el.append(c);continue;
   }
   const form=document.createElement('form');form.className='stack';
