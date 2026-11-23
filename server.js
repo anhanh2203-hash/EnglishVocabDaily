@@ -99,15 +99,44 @@ function ownedClass(user,id){const cls=one('SELECT * FROM classes WHERE id=? AND
 function ownedAssignment(user,id){const a=one('SELECT a.*,c.name AS class_name,c.grade,c.teacher_id FROM assignments a JOIN classes c ON c.id=a.class_id WHERE a.id=? AND c.teacher_id=?',Number(id),user.id);if(!a)httpError(404,'Không tìm thấy bài kiểm tra.');return a}
 function studentAssignment(user,id){const a=one('SELECT a.*,c.name AS class_name,c.grade FROM assignments a JOIN classes c ON c.id=a.class_id WHERE a.id=? AND a.class_id=?',Number(id),user.class_id);if(!a)httpError(404,'Bài kiểm tra không dành cho lớp của em.');return a}
 const shuffle=(arr)=>{const a=[...arr];for(let i=a.length-1;i>0;i--){const j=crypto.randomInt(i+1);[a[i],a[j]]=[a[j],a[i]];}return a};
-function makeOrder(grade,unit,teacherId,count=20){const all=query('SELECT id FROM questions WHERE grade=? AND unit=? AND (owner_teacher_id IS NULL OR owner_teacher_id=?) ORDER BY id',grade,unit,teacherId);if(all.length<count)httpError(400,`Ngân hàng câu hỏi của Unit này chưa đủ ${count} câu.`);return shuffle(all).slice(0,count).map(q=>({id:q.id,perm:shuffle([0,1,2,3])}));}
-function itemsForOrder(order,withAnswers){return order.map(item=>{const q=one('SELECT * FROM questions WHERE id=?',item.id);const base={id:q.id,type:q.type,prompt:q.prompt,options:item.perm.map(i=>safeJson(q.options)[i])};if(['listen-word','listen-sentence'].includes(q.type))base.audioText=q.audio_text||q.word;if(withAnswers){base.correctIndex=item.perm.indexOf(q.correct_index);base.explanation=q.explanation;};return base});}
-function sanitizeAnswers(order,raw){const clean={};if(!raw||typeof raw!=='object'||Array.isArray(raw))return clean;for(const item of order){const v=raw[String(item.id)];if(Number.isInteger(v)&&v>=0&&v<=3)clean[String(item.id)]=v;}return clean}
-function finalize(attempt,raw,when){if(attempt.status!=='active')return attempt;const order=safeJson(attempt.order_json);const answers=sanitizeAnswers(order,raw);let correct=0;for(const item of order){const q=one('SELECT correct_index FROM questions WHERE id=?',item.id);if(answers[String(item.id)]===item.perm.indexOf(q.correct_index))correct++}
+function makeOrder(grade,unit,teacherId,count=20){
+ const all=query('SELECT id,type,word FROM questions WHERE grade=? AND unit=? AND (owner_teacher_id IS NULL OR owner_teacher_id=?) ORDER BY id',grade,unit,teacherId);
+ if(all.length<count)httpError(400,`Ngân hàng câu hỏi của Unit này chưa đủ ${count} câu.`);
+ // Balance MCQ, Vietnamese meaning and contextual gap fill when available.
+ // Avoid repeating the same target vocabulary unless necessary to reach count.
+ const groups=[[],[],[]];
+ for(const q of shuffle(all))groups[q.type==='write-meaning'?1:q.type==='fill-word'?2:0].push(q);
+ const chosen=[],usedIds=new Set(),usedWords=new Set();
+ const key=q=>String(q.word||'').normalize('NFKC').toLocaleLowerCase('en').trim();
+ const target=groups.map(g=>g.length?Math.floor(count/groups.filter(x=>x.length).length):0);
+ let remaining=count-target.reduce((x,y)=>x+y,0);
+ for(let k=0;k<groups.length&&remaining;k++)if(groups[k].length){target[k]++;remaining--}
+ const pick=(pool,uniqueOnly)=>{
+  const i=pool.findIndex(q=>!usedIds.has(q.id)&&(!uniqueOnly||!usedWords.has(key(q))));
+  if(i<0)return false;
+  const q=pool.splice(i,1)[0];chosen.push(q);usedIds.add(q.id);usedWords.add(key(q));return true;
+ };
+ for(let pass=0;pass<2;pass++)for(let k=0;k<groups.length;k++)while(chosen.filter(q=>(q.type==='write-meaning'?1:q.type==='fill-word'?2:0)===k).length<target[k]&&pick(groups[k],pass===0)){}
+ const allRemaining=shuffle(groups.flat());
+ for(let pass=0;pass<2&&chosen.length<count;pass++)for(const q of allRemaining){if(chosen.length>=count)break;if(usedIds.has(q.id)||(pass===0&&usedWords.has(key(q))))continue;chosen.push(q);usedIds.add(q.id);usedWords.add(key(q));}
+ if(chosen.length!==count)httpError(400,'Không chọn đủ số câu. Vui lòng kiểm tra ngân hàng câu hỏi.');
+ return shuffle(chosen).map(q=>({id:q.id,perm:shuffle([0,1,2,3])}));
+}
+function itemsForOrder(order,withAnswers){return order.map(item=>{const q=one('SELECT * FROM questions WHERE id=?',item.id),typed=['write-meaning','fill-word'].includes(q.type);const base={id:q.id,type:q.type,prompt:q.prompt,options:typed?[]:item.perm.map(i=>safeJson(q.options)[i])};if(['listen-word','listen-sentence'].includes(q.type))base.audioText=q.audio_text||q.word;if(withAnswers){base.correctIndex=typed?null:item.perm.indexOf(q.correct_index);base.explanation=q.explanation;if(typed){base.acceptedMeanings=JSON.parse(q.audio_text||'[]');}}return base});}
+const meaningNorm=t=>String(t||'').normalize('NFC').toLocaleLowerCase('vi').replace(/[.,!?;:()“”"']/g,' ').replace(/\s+/g,' ').trim();
+function meaningMatch(q,v){if(!['write-meaning','fill-word'].includes(q.type)||typeof v!=='string')return false;
+ const norms=JSON.parse(q.audio_text||'[]').map(x=>q.type==='fill-word'?wordNorm(x):meaningNorm(x));
+ return norms.includes(q.type==='fill-word'?wordNorm(v):meaningNorm(v));}
+// Exact vetted lexical alternatives only, never fuzzy match a different word.
+const wordNorm=t=>String(t||'').normalize('NFKC').toLowerCase().replace(/[.!?,;:]+$/g,'').replace(/\s+/g,' ').trim();
+
+function sanitizeAnswers(order,raw){const clean={};if(!raw||typeof raw!=='object'||Array.isArray(raw))return clean;for(const item of order){const v=raw[String(item.id)],q=one('SELECT type FROM questions WHERE id=?',item.id);if(['write-meaning','fill-word'].includes(q?.type)){if(typeof v==='string'&&v.trim().length&&v.length<=200)clean[String(item.id)]=v.trim();}else if(Number.isInteger(v)&&v>=0&&v<=3)clean[String(item.id)]=v;}return clean}
+function finalize(attempt,raw,when){if(attempt.status!=='active')return attempt;const order=safeJson(attempt.order_json);const answers=sanitizeAnswers(order,raw);let correct=0;for(const item of order){const q=one('SELECT type,correct_index,audio_text FROM questions WHERE id=?',item.id);if(['write-meaning','fill-word'].includes(q.type)?meaningMatch(q,answers[String(item.id)]):answers[String(item.id)]===item.perm.indexOf(q.correct_index))correct++}
   run("UPDATE attempts SET status='submitted',submitted_at=?,answers_json=?,draft_json=?,score=?,correct_count=? WHERE id=? AND status='active'",when,JSON.stringify(answers),JSON.stringify(answers),Math.round(correct/order.length*1000)/100,correct,attempt.id);
   return one('SELECT * FROM attempts WHERE id=?',attempt.id);
 }
 function autoExpire(attempt){const a=one('SELECT duration_sec FROM assignments WHERE id=?',attempt.assignment_id);const deadline=attempt.started_at+a.duration_sec*1000;if(attempt.status==='active'&&now()>deadline){return finalize(attempt,safeJson(attempt.draft_json),deadline)}return attempt}
-function scoreResponse(user,a,attempt){const reviewAllowed=Boolean(a.review_enabled)||(a.due_at!==null&&now()>a.due_at);const result={id:attempt.id,assignmentId:a.id,status:attempt.status,score:attempt.score,correctCount:attempt.correct_count,total:safeJson(attempt.order_json).length,startedAt:attempt.started_at,submittedAt:attempt.submitted_at,reviewAllowed};if(reviewAllowed){const answers=safeJson(attempt.answers_json);result.review=itemsForOrder(safeJson(attempt.order_json),true).map(item=>({...item,selected:answers[String(item.id)]??null}));}return result}
+function scoreResponse(user,a,attempt){const reviewAllowed=Boolean(a.review_enabled)||(a.due_at!==null&&now()>a.due_at);const result={id:attempt.id,assignmentId:a.id,status:attempt.status,score:attempt.score,correctCount:attempt.correct_count,total:safeJson(attempt.order_json).length,startedAt:attempt.started_at,submittedAt:attempt.submitted_at,reviewAllowed};if(reviewAllowed){const answers=safeJson(attempt.answers_json);result.review=itemsForOrder(safeJson(attempt.order_json),true).map(item=>({...item,selected:answers[String(item.id)]??null,...(['write-meaning','fill-word'].includes(item.type)?{isCorrect:item.acceptedMeanings.map(x=>item.type==='fill-word'?wordNorm(x):meaningNorm(x)).includes(item.type==='fill-word'?wordNorm(answers[String(item.id)]):meaningNorm(answers[String(item.id)]))}:{})}));}return result}
 async function readBody(req){let b='';for await (const chunk of req){b+=chunk;if(b.length>200000)httpError(413,'Dữ liệu gửi lên quá lớn.')}if(!b)return {};try{return JSON.parse(b)}catch{httpError(400,'JSON không hợp lệ.')}}
 function checkOrigin(req){if(['GET','HEAD','OPTIONS'].includes(req.method))return;const origin=req.headers.origin;if(!origin)return;const allowed=process.env.PUBLIC_ORIGIN;const hostOrigin=`${req.headers['x-forwarded-proto']==='https'?'https':'http'}://${req.headers.host}`;if(origin!==hostOrigin&&origin!==allowed)httpError(403,'Nguồn yêu cầu không được phép.');}
 const loginFailures=new Map();
@@ -191,7 +220,7 @@ async function api(req,res,url){const route=url.pathname,method=req.method;const
       WHERE s.role='student' AND s.class_id=? AND d.id=? GROUP BY s.id ORDER BY s.display_name`,d.class_id,deckId);
     return json(res,200,{students:rows});
   }
-  if(method==='GET'&&route==='/api/health')return json(res,200,{status:'ok',database:one('SELECT 1 AS alive').alive===1?'ok':'error'});
+  if(method==='GET'&&route==='/api/health')return json(res,200,{status:'ok',version:'1.7.0',database:one('SELECT 1 AS alive').alive===1?'ok':'error'});
   if(method==='POST'&&route==='/api/login'){
     const ip=req.socket.remoteAddress||'unknown';const previous=loginFailures.get(ip);if(previous&&previous.count>=12&&now()-previous.since<15*60000)httpError(429,'Quá nhiều lần đăng nhập sai. Hãy thử lại sau.');
     const username=String(body.username||'').trim().toLowerCase();const u=one('SELECT * FROM users WHERE username=?',username);
@@ -295,16 +324,22 @@ async function api(req,res,url){const route=url.pathname,method=req.method;const
       const options=Array.isArray(q.options)?q.options.map(v=>String(v).trim()):[];
       const answer=Number(q.answer);
       const type=String(q.type||'context'),audioText=String(q.audioText||'').trim();
-      if(!['context','listen-word','listen-sentence'].includes(type)||(['listen-word','listen-sentence'].includes(type)&&(!audioText||audioText.length>400||/[<>]/.test(audioText))))httpError(400,`Câu ${i+1}: nội dung nghe không hợp lệ.`);
+      if(!['context','listen-word','listen-sentence','write-meaning','fill-word'].includes(type)||(['listen-word','listen-sentence'].includes(type)&&(!audioText||audioText.length>400||/[<>]/.test(audioText))))httpError(400,`Câu ${i+1}: loại câu không hợp lệ.`);
+      if(type==='write-meaning'||type==='fill-word'){
+        const meanings=[options[0],...audioText.split('|')].map(x=>x.trim()).filter(Boolean);
+        if(word.length<1||word.length>100||prompt.length<8||prompt.length>500||explanation.length>1000||meanings.length<1||meanings.length>20||meanings.some(m=>m.length>100)||answer!==0||/[<>]/.test(audioText))httpError(400,`Câu ${i+1}: cần đáp án chuẩn ở cột A, đáp án A, và các đáp án tương đương ngăn bởi dấu | ở cột 10.`);
+        if(type==='fill-word'&&(!prompt.includes('_____')||!wordNorm(meanings[0])||wordNorm(meanings[0]).length>100))httpError(400,`Câu ${i+1}: câu điền từ cần có đúng vị trí trống _____ và đáp án tiếng Anh ở cột A.`);
+        return {word,prompt,explanation,options:[meanings[0],'','',''],answer:0,type,audioText:JSON.stringify([...new Map(meanings.map(m=>[meaningNorm(m),m])).values()])};
+      }
       if(word.length<1||word.length>100||prompt.length<8||prompt.length>500||explanation.length>1000||options.length!==4||options.some(v=>v.length<1||v.length>250)||new Set(options.map(v=>v.toLowerCase())).size!==4||!Number.isInteger(answer)||answer<0||answer>3)httpError(400,`Câu ${i+1} không hợp lệ: cần câu hỏi rõ ràng, 4 đáp án khác nhau và đáp án đúng A–D.`);
       return {word,prompt,explanation,options,answer,type,audioText};
     });
     const normalize=t=>t.normalize('NFKC').toLowerCase().replace(/\s+/g,' ').trim();
-    const existing=query('SELECT prompt,options,type,audio_text FROM questions WHERE grade=? AND unit=? AND (owner_teacher_id IS NULL OR owner_teacher_id=?)',grade,unit,u.id);
-    const keys=new Set(existing.map(q=>normalize(q.prompt)+'|'+JSON.parse(q.options).map(normalize).sort().join('|')+'|'+(q.type||'context')+'|'+normalize(q.audio_text||'')));
+    const existing=query('SELECT word,prompt,options,type,audio_text FROM questions WHERE grade=? AND unit=? AND (owner_teacher_id IS NULL OR owner_teacher_id=?)',grade,unit,u.id);
+    const keys=new Set(existing.map(q=>normalize(q.prompt)+'|'+(q.type||'context')+'|'+normalize(q.word||'')));
     let created=0,skipped=0;
     db.exec('BEGIN IMMEDIATE');try{for(const q of clean){
-      const k=normalize(q.prompt)+'|'+q.options.map(normalize).sort().join('|')+'|'+q.type+'|'+normalize(q.audioText);
+      const k=normalize(q.prompt)+'|'+q.type+'|'+normalize(q.word);
       if(keys.has(k)){skipped++;continue}
       run('INSERT INTO questions(grade,unit,type,word,prompt,options,correct_index,explanation,owner_teacher_id,audio_text) VALUES(?,?,?,?,?,?,?,?,?,?)',grade,unit,q.type,q.word,q.prompt,JSON.stringify(q.options),q.answer,q.explanation,u.id,q.audioText||null);keys.add(k);created++;
     }db.exec('COMMIT')}catch(err){db.exec('ROLLBACK');throw err}
@@ -390,7 +425,7 @@ async function api(req,res,url){const route=url.pathname,method=req.method;const
     const completed=rows.filter(r=>r.completed>0),allScores=completed.map(r=>r.latestScore);
     const stats={totalStudents:students.length,studentsCompleted:completed.length,studentsMissing:students.length-completed.length,completionRate:students.length?Math.round(completed.length/students.length*100):0,totalAttempts:attempts.length,submittedAttempts:attempts.filter(t=>t.status==='submitted').length,averageScore:allScores.length?Math.round(allScores.reduce((a,b)=>a+b,0)/allScores.length*100)/100:null,highestScore:allScores.length?Math.max(...allScores):null,lowestScore:allScores.length?Math.min(...allScores):null,aboveEight:allScores.filter(s=>s>=8).length};
     const daily=[];for(let i=6;i>=0;i--){const date=new Date(now()-i*86400000);const key=date.toISOString().slice(0,10);daily.push({date:key,count:attempts.filter(t=>t.submitted_at&&new Date(t.submitted_at).toISOString().slice(0,10)===key).length});}
-    const wrongCounts={};for(const t of attempts.filter(t=>t.status==='submitted')){const detail=one('SELECT order_json,answers_json FROM attempts WHERE id=?',t.id);const answers=safeJson(detail.answers_json);for(const item of safeJson(detail.order_json)){const q=one('SELECT word,correct_index FROM questions WHERE id=?',item.id);if(answers[String(item.id)]!==item.perm.indexOf(q.correct_index))wrongCounts[q.word]=(wrongCounts[q.word]||0)+1;}}
+    const wrongCounts={};for(const t of attempts.filter(t=>t.status==='submitted')){const detail=one('SELECT order_json,answers_json FROM attempts WHERE id=?',t.id);const answers=safeJson(detail.answers_json);for(const item of safeJson(detail.order_json)){const q=one('SELECT word,type,correct_index,audio_text FROM questions WHERE id=?',item.id);const ok=['write-meaning','fill-word'].includes(q.type)?meaningMatch(q,answers[String(item.id)]):answers[String(item.id)]===item.perm.indexOf(q.correct_index);if(!ok)wrongCounts[q.word]=(wrongCounts[q.word]||0)+1;}}
     const hardest=Object.entries(wrongCounts).sort((a,b)=>b[1]-a[1]).slice(0,8).map(([word,count])=>({word,count}));
     return json(res,200,{assignment:a,stats,students:rows,attempts:attempts.map(t=>({...t,name:students.find(s=>s.id===t.student_id)?.display_name||'—'})),daily,hardest});
   }
