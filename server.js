@@ -66,8 +66,10 @@ const randomCode=()=>crypto.randomBytes(4).toString('hex').toUpperCase();
 function newAccessCode(){let code;do{code='KT'+crypto.randomBytes(5).toString('hex').toUpperCase()}while(one('SELECT id FROM assignments WHERE access_code=?',code));return code}
 const passHash=(password)=>{const salt=crypto.randomBytes(16).toString('hex');const hash=crypto.scryptSync(password,salt,64).toString('hex');return `${salt}:${hash}`};
 const verify=(password,stored)=>{const [salt,hash]=stored.split(':');if(!salt||!hash)return false;const candidate=crypto.scryptSync(password,salt,64);return crypto.timingSafeEqual(candidate,Buffer.from(hash,'hex'))};
+db.exec('CREATE TABLE IF NOT EXISTS app_flags (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
 function seed(){
-  for(let grade=6;grade<=12;grade++) if(!one('SELECT id FROM questions WHERE grade=? LIMIT 1',grade)) {
+  const skipSeed=!!one("SELECT value FROM app_flags WHERE name='exam_data_reset'");
+  for(let grade=6;!skipSeed&&grade<=12;grade++) if(!one('SELECT id FROM questions WHERE grade=? LIMIT 1',grade)) {
     for(const q of questionsForGrade(grade))run('INSERT INTO questions(grade,unit,type,word,prompt,options,correct_index,explanation) VALUES(?,?,?,?,?,?,?,?)',q.grade,q.unit,q.type,q.word,q.prompt,JSON.stringify(q.options),q.answer,q.explanation);
   }
   const existing=one('SELECT id FROM users WHERE role=? LIMIT 1','teacher');
@@ -77,7 +79,7 @@ function seed(){
     if(adminPassword.length<10)throw Error('ADMIN_PASSWORD must have at least 10 characters');
     run('INSERT INTO users(username,passhash,role,display_name,created_at) VALUES(?,?,?,?,?)',process.env.ADMIN_USERNAME||'teacher',passHash(adminPassword),'teacher','Giáo viên',now());
   }
-  if(process.env.DEMO_SEED==='0'||(process.env.NODE_ENV==='production'&&process.env.DEMO_SEED!=='1'))return;
+  if(skipSeed||process.env.DEMO_SEED==='0'||(process.env.NODE_ENV==='production'&&process.env.DEMO_SEED!=='1'))return;
   const teacher=one('SELECT * FROM users WHERE role=? ORDER BY id LIMIT 1','teacher');
   for(let grade=6;grade<=12;grade++){
     let cls=one('SELECT * FROM classes WHERE teacher_id=? AND grade=? LIMIT 1',teacher.id,grade);
@@ -428,6 +430,36 @@ async function api(req,res,url){const route=url.pathname,method=req.method;const
     const wrongCounts={};for(const t of attempts.filter(t=>t.status==='submitted')){const detail=one('SELECT order_json,answers_json FROM attempts WHERE id=?',t.id);const answers=safeJson(detail.answers_json);for(const item of safeJson(detail.order_json)){const q=one('SELECT word,type,correct_index,audio_text FROM questions WHERE id=?',item.id);const ok=['write-meaning','fill-word'].includes(q.type)?meaningMatch(q,answers[String(item.id)]):answers[String(item.id)]===item.perm.indexOf(q.correct_index);if(!ok)wrongCounts[q.word]=(wrongCounts[q.word]||0)+1;}}
     const hardest=Object.entries(wrongCounts).sort((a,b)=>b[1]-a[1]).slice(0,8).map(([word,count])=>({word,count}));
     return json(res,200,{assignment:a,stats,students:rows,attempts:attempts.map(t=>({...t,name:students.find(s=>s.id===t.student_id)?.display_name||'—'})),daily,hardest});
+  }
+  if(method==='GET'&&route==='/api/teacher/exam-cleanup-preview'){
+    const u=auth(req,'teacher');
+    const singleTeacher=one("SELECT COUNT(*) AS n FROM users WHERE role='teacher'").n===1;
+    const assignments=one('SELECT COUNT(*) AS n FROM assignments a JOIN classes c ON c.id=a.class_id WHERE c.teacher_id=?',u.id).n;
+    const attempts=one('SELECT COUNT(*) AS n FROM attempts t JOIN assignments a ON a.id=t.assignment_id JOIN classes c ON c.id=a.class_id WHERE c.teacher_id=?',u.id).n;
+    const questions=singleTeacher?one('SELECT COUNT(*) AS n FROM questions').n:one('SELECT COUNT(*) AS n FROM questions WHERE owner_teacher_id=?',u.id).n;
+    return json(res,200,{assignments,attempts,questions,singleTeacher,flashcardsPreserved:true});
+  }
+  if(method==='POST'&&route==='/api/teacher/exam-cleanup'){
+    const u=auth(req,'teacher');
+    if(body.confirm!=='XOA BAI KIEM TRA'||body.acknowledgeBackup!==true)httpError(400,'Phải sao lưu và nhập đúng câu xác nhận XOA BAI KIEM TRA.');
+    const owner=one('SELECT passhash FROM users WHERE id=? AND role=\'teacher\'',u.id);
+    if(!owner||typeof body.password!=='string'||!verify(body.password,owner.passhash))httpError(403,'Mật khẩu giáo viên chưa đúng.');
+    const singleTeacher=one("SELECT COUNT(*) AS n FROM users WHERE role='teacher'").n===1;
+    const backupDir=path.join(path.dirname(DB_PATH),'exam-cleanup-backups');
+    fs.mkdirSync(backupDir,{recursive:true,mode:0o700});
+    const backupFile=path.join(backupDir,`before-exam-cleanup-${new Date().toISOString().replace(/[:.]/g,'-')}-${crypto.randomBytes(3).toString('hex')}.sqlite`);
+    // Fail closed: never delete unless the database backup succeeds first.
+    try{await backup(db,backupFile);if(fs.statSync(backupFile).size<1024)throw Error('Backup SQLite rỗng')}catch(e){fs.promises.unlink(backupFile).catch(()=>{});httpError(500,'Không tạo được bản sao lưu trước khi xóa. Không dữ liệu nào bị xóa.');}
+    let deleted={assignments:0,attempts:0,questions:0};
+    try{
+      db.exec('BEGIN IMMEDIATE');
+      deleted.attempts=run('DELETE FROM attempts WHERE assignment_id IN (SELECT a.id FROM assignments a JOIN classes c ON c.id=a.class_id WHERE c.teacher_id=?)',u.id).changes;
+      deleted.assignments=run('DELETE FROM assignments WHERE class_id IN (SELECT id FROM classes WHERE teacher_id=?)',u.id).changes;
+      deleted.questions=singleTeacher?run('DELETE FROM questions').changes:run('DELETE FROM questions WHERE owner_teacher_id=?',u.id).changes;
+      run("INSERT OR REPLACE INTO app_flags(name,value) VALUES('exam_data_reset','1')");
+      db.exec('COMMIT');
+    }catch(e){try{db.exec('ROLLBACK')}catch(_){}throw e}
+    return json(res,200,{ok:true,deleted,backupCreated:true,backupFile:path.basename(backupFile),flashcardsPreserved:true});
   }
   if(method==='GET'&&route==='/api/teacher/backup'){
     auth(req,'teacher');
