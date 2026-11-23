@@ -407,7 +407,7 @@ async function api(req,res,url){const route=url.pathname,method=req.method;const
   }
   if(method==='POST'&&route==='/api/teacher/assignments'){
     const u=auth(req,'teacher'),cls=ownedClass(u,body.classId),title=String(body.title||'').trim(),unit=String(body.unit||'Tổng ôn minh họa').trim(),questionCount=Number(body.questionCount||20),durationMinutes=Number(body.durationMinutes||10),maxAttempts=Number(body.maxAttempts||2);
-    if(![5,10,15,20,30,50,100,150,200].includes(questionCount)||!Number.isInteger(durationMinutes)||durationMinutes<3||durationMinutes>240||!Number.isInteger(maxAttempts)||maxAttempts<1||maxAttempts>3)httpError(400,'Số câu, thời gian hoặc số lượt không hợp lệ.');
+    if(!Number.isInteger(questionCount)||questionCount<5||questionCount>200||!Number.isInteger(durationMinutes)||durationMinutes<3||durationMinutes>240||!Number.isInteger(maxAttempts)||maxAttempts<1||maxAttempts>3)httpError(400,'Số câu, thời gian hoặc số lượt không hợp lệ.');
     if(title.length<4||title.length>120||unit.length>100)httpError(400,'Tiêu đề bài kiểm tra không hợp lệ.');
     const deadline=body.dueAt?Date.parse(body.dueAt):null;if(deadline!==null&&(!Number.isFinite(deadline)||deadline<=now()))httpError(400,'Hạn nộp phải là thời điểm trong tương lai.');
     const available=one('SELECT COUNT(*) AS n FROM questions WHERE grade=? AND unit=? AND (owner_teacher_id IS NULL OR owner_teacher_id=?)',cls.grade,unit,u.id).n;if(available<questionCount)httpError(400,`Chủ đề “${unit}” chỉ có ${available} câu, cần ít nhất ${questionCount} câu.`);
