@@ -446,6 +446,34 @@ async function api(req,res,url){const route=url.pathname,method=req.method;const
     const hardest=Object.entries(wrongCounts).sort((a,b)=>b[1]-a[1]).slice(0,8).map(([word,count])=>({word,count}));
     return json(res,200,{assignment:a,stats,students:rows,attempts:attempts.map(t=>({...t,name:students.find(s=>s.id===t.student_id)?.display_name||'—'})),daily,hardest});
   }
+  // Read-only teacher review: only submitted attempts belonging to this teacher's classes.
+  if(method==='GET'&&/^\/api\/teacher\/attempts\/\d+\/detail$/.test(route)){
+    const u=auth(req,'teacher'),id=Number(route.split('/')[4]);
+    const t=one(`SELECT t.*,a.title AS assignment_title,a.class_id,c.name AS class_name,
+      s.display_name AS student_name,s.username AS student_code
+      FROM attempts t JOIN assignments a ON a.id=t.assignment_id
+      JOIN classes c ON c.id=a.class_id JOIN users s ON s.id=t.student_id
+      WHERE t.id=? AND c.teacher_id=? AND s.class_id=a.class_id`,id,u.id);
+    if(!t)httpError(404,'Không tìm thấy bài làm thuộc lớp của giáo viên.');
+    if(t.status!=='submitted')httpError(409,'Học sinh chưa nộp bài; không thể xem đáp án lúc này.');
+    const order=safeJson(t.order_json),answers=safeJson(t.answers_json);
+    const questions=itemsForOrder(order,true).map((q,i)=>{
+      const selected=answers[String(q.id)]??null;
+      const correct=isTyped(q.type)
+        ? selected!==null && q.acceptedMeanings.some(x=>
+            (LISTEN_TYPED.includes(q.type)?listenNorm(x):q.type==='fill-word'?wordNorm(x):meaningNorm(x))===
+            (LISTEN_TYPED.includes(q.type)?listenNorm(selected):q.type==='fill-word'?wordNorm(selected):meaningNorm(selected)))
+        : selected===q.correctIndex;
+      return {number:i+1,type:q.type,prompt:q.prompt,audioText:q.audioText||null,
+        options:q.options,selected,correctIndex:q.correctIndex,
+        acceptedMeanings:q.acceptedMeanings||[],explanation:q.explanation,isCorrect:correct};
+    });
+    return json(res,200,{attempt:{id:t.id,assignmentId:t.assignment_id,
+      assignmentTitle:t.assignment_title,className:t.class_name,
+      studentName:t.student_name,studentCode:t.student_code,
+      startedAt:t.started_at,submittedAt:t.submitted_at,score:t.score,
+      correctCount:t.correct_count,total:questions.length},questions});
+  }
   if(method==='GET'&&route==='/api/teacher/exam-cleanup-preview'){
     const u=auth(req,'teacher');
     const singleTeacher=one("SELECT COUNT(*) AS n FROM users WHERE role='teacher'").n===1;
